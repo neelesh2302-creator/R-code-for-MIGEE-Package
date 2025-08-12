@@ -1,0 +1,434 @@
+Code for Relapse-free survival (RFS)-
+
+library(randomForestSRC)
+library(glmnet)
+library(survival)
+library(ggplot2)
+library(dplyr)
+library(survminer)
+library(naniar)
+
+file_path <- "C:/Users/DELL/OneDrive/Documents/RFS_data.csv"
+
+{
+  set.seed(123)
+  RFS_data <- read.csv(file_path, header = TRUE, stringsAsFactors = FALSE)
+  
+  remove_high_missing_cols <- function(df, threshold = 0.3) {
+    missing_prop <- colMeans(is.na(df))
+    df[, missing_prop <= threshold, drop = FALSE]
+  }
+  RFS_data_clean <- remove_high_missing_cols(RFS_data)
+  
+  RFS_data_clean$RFS <- as.numeric(RFS_data_clean$RFS)
+  RFS_data_clean$event <- as.numeric(RFS_data_clean$event)
+  
+  imputed_data <- impute.rfsrc(data = RFS_data_clean)
+  x <- as.matrix(imputed_data[, !(colnames(imputed_data) %in% c("Patient_ID", "RFS", "event"))])
+  y <- Surv(imputed_data$RFS, imputed_data$event)
+  
+  lasso_fit <- cv.glmnet(x, y, family = "cox", alpha = 1)
+  best_lambda <- lasso_fit$lambda.min
+  lasso_model <- glmnet(x, y, family = "cox", alpha = 1, lambda = best_lambda)
+  
+  coef_values <- coef(lasso_model)
+  selected_coefs <- coef_values[coef_values[, 1] != 0, , drop = FALSE]
+  selected_vars <- rownames(selected_coefs)
+  coef_table <- data.frame(Variable = selected_vars, Coefficient = as.vector(selected_coefs))
+  print(coef_table)
+}
+vars_to_extract <- c("Angiopoietin.like.2", "BMP.2", "DANCE", "Dtk", "Eotaxin.3...CCL26", 
+                     "ErbB2", "FGF.5", "Flt.3.Ligand", "GASP.2...WFIKKN", "IFN.beta", 
+                     "IL.1.sRII", "IL.16", "MIP.3.alpha", "MMP.11..Stromelysin.3", 
+                     "MSP.alpha.Chain", "Neuropilin.2", "PARC...CCL18", "PDGF.R.alpha", 
+                     "TNF.RI...TNFRSF1A", "TRAIL.R3...TNFRSF10C", "TREM.1", "trg_score")
+extracted_data <- RFS_data[, vars_to_extract]
+write.csv(extracted_data, "extracted_RFS_data.csv", row.names = FALSE)
+gg_miss_var(extracted_data, show_pct = TRUE) +
+  theme(
+    axis.text.x = element_text(face = "bold"),
+    axis.text.y = element_text(face = "bold"))
+
+final_data <- imputed_data[, c("Patient_ID","RFS", "event", selected_vars)]
+output_path <- "C:/Users/DELL/OneDrive/Documents/lasso_protein_data_RFS.csv"
+write.csv(final_data, output_path, row.names = FALSE)
+cat("Dataset saved at:", output_path, "\n")
+
+file_path <- output_path
+imputed_GEO_data <- read.csv(file_path, header = TRUE, stringsAsFactors = FALSE)
+
+imputed_GEO_data$RFS <- as.numeric(imputed_GEO_data$RFS)
+imputed_GEO_data$event <- as.numeric(imputed_GEO_data$event)
+
+GEO_data.obj <- rfsrc(Surv(RFS, event) ~ ., imputed_GEO_data[, !names(imputed_GEO_data) %in% "Patient_ID"], nodesize = 20, importance = TRUE)
+
+
+vs.GEO_data <- var.select(object = GEO_data.obj, conservativeness = "medium", refit = TRUE)
+max.subtree(GEO_data.obj)$topvars
+final_selected_vars <- vs.GEO_data$topvars
+final_selected_vars <- setdiff(final_selected_vars, "Patient_ID")
+
+final_geo_data <- imputed_GEO_data[, c("Patient_ID", "RFS", "event", final_selected_vars)]
+final_output_path <- "C:/Users/DELL/OneDrive/Documents/rfsrc_selected_protein_data_RFS.csv"
+write.csv(final_geo_data, final_output_path, row.names = FALSE)
+cat("Final dataset saved at:", final_output_path, "\n")
+
+# Create the data
+top_vars <- data.frame(
+  variable = c("FGF.5", "TNF.RI...TNFRSF1A", "Neuropilin.2", "Angiopoietin.like.2",
+               "GASP.2...WFIKKN", "BMP.2", "IL.1.sRII", "MSP.alpha.Chain"),
+  depth = c(2.764, 3.020, 3.194, 3.260, 3.314, 3.372, 3.412, 3.504),
+  vimp = c(0.271, 0.126, 0.115, 0.051, 0.086, 0.061, 0.131, 0.102)
+)
+
+# Order variables by depth
+top_vars$variable <- factor(top_vars$variable, levels = top_vars$variable[order(top_vars$depth)])
+
+# Create the plot
+ggplot(top_vars, aes(x = variable, y = depth, fill = depth)) +
+  geom_bar(stat = "identity", width = 0.3) +  # Thinner bars
+  coord_flip() +
+  # Add both Depth and VIMP labels (bold)
+  geom_text(aes(label = paste0("Depth: ", round(depth, 2), "\nVIMP: ", round(vimp, 3))), 
+            hjust = -0.1, size = 4.2, fontface = "bold") +
+  scale_fill_gradient(low = "#FFFF00", high = "#00008B") +  # Heatmap-style gradient
+  labs(title = "Top Variables by Depth with VIMP",
+       x = NULL,
+       y = "Depth") +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "none",
+    axis.text.y = element_text(face = "bold", size = 12),
+    axis.title.x = element_text(size = 14),
+    plot.title = element_text(face = "bold", size = 16, hjust = 0.5)
+  ) +
+  expand_limits(y = max(top_vars$depth) + 0.7)  # Extra space for text
+setwd("C:/Users/DELL/OneDrive/Documents")
+write.csv(final_geo_data, "final_geo_data_RFS.csv", row.names = FALSE)
+
+surv_obj <- Surv(time = final_geo_data$RFS, event = final_geo_data$event)
+
+unadjusted_results <- data.frame(
+  Variable = character(),
+  HR = numeric(),
+  lower_CI = numeric(),
+  upper_CI = numeric(),
+  p_value = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for (var in final_selected_vars) {
+  formula <- as.formula(paste("surv_obj ~", var))
+  model <- coxph(formula, data = final_geo_data)
+  summary_model <- summary(model)
+  
+  hr <- summary_model$coef[1, "exp(coef)"]
+  lower_ci <- summary_model$conf.int[1, "lower .95"]
+  upper_ci <- summary_model$conf.int[1, "upper .95"]
+  p_val <- summary_model$coef[1, "Pr(>|z|)"]
+  
+  unadjusted_results <- rbind(unadjusted_results, data.frame(
+    Variable = var,
+    HR = hr,
+    lower_CI = lower_ci,
+    upper_CI = upper_ci,
+    p_value = p_val
+  ))
+}
+unadjusted_results <- unadjusted_results[order(unadjusted_results$p_value), ]
+write.csv(unadjusted_results, "C:/Users/DELL/OneDrive/Documents/unadjusted_cox_results_RFS.csv", row.names = FALSE)
+cat("Unadjusted Cox model results saved.\n")
+
+adjusted_formula <- as.formula(paste("Surv(RFS, event) ~", paste(final_selected_vars, collapse = " + ")))
+adjusted_model <- coxph(adjusted_formula, data = final_geo_data)
+adjusted_summary <- summary(adjusted_model)
+
+adjusted_results <- data.frame(
+  Variable = rownames(adjusted_summary$coef),
+  HR = adjusted_summary$coef[, "exp(coef)"],
+  lower_CI = adjusted_summary$conf.int[, "lower .95"],
+  upper_CI = adjusted_summary$conf.int[, "upper .95"],
+  p_value = adjusted_summary$coef[, "Pr(>|z|)"],
+  stringsAsFactors = FALSE
+)
+
+unadjusted_results$model <- "Unadjusted"
+adjusted_results$model <- "Adjusted"
+combined_results <- rbind(unadjusted_results, adjusted_results)
+combined_results$Variable <- factor(combined_results$Variable, levels = unique(unadjusted_results$Variable))
+
+write.csv(combined_results, "C:/Users/DELL/OneDrive/Documents/coxph_combined_results_RFS.csv", row.names = FALSE)
+
+cox_results <- read.csv("C:/Users/DELL/OneDrive/Documents/coxph_combined_results_RFS.csv")
+cox_results$Variable <- factor(cox_results$Variable, levels = rev(unique(cox_results$Variable)))
+
+ggplot(cox_results, aes(x = HR, y = Variable, color = model)) +
+  geom_point(position = position_dodge(width = 0.5), size = 4) +
+  geom_errorbarh(aes(xmin = lower_CI, xmax = upper_CI), height = 0.2, position = position_dodge(width = 0.5)) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  scale_x_log10() +
+  labs(
+    x = "Hazard Ratio (log scale)",
+    y = "Variables"
+  ) +
+  theme_minimal() + theme(
+    legend.position = "bottom",
+    axis.text.y = element_text(face = "bold", size = 14),
+    axis.text.x = element_text(face = "bold", size = 14),
+    axis.line = element_line(color = "black", size = 1.2),  # Highlight axis lines
+    panel.grid = element_blank(),
+    
+  )
+
+cox_model <- coxph(Surv(RFS, event) ~  Angiopoietin.like.2 + BMP.2 + FGF.5 + GASP.2...WFIKKN + IL.1.sRII  + MSP.alpha.Chain + Neuropilin.2 + TNF.RI...TNFRSF1A,
+                   data = final_geo_data)
+summary(cox_model)
+
+final_geo_data$risk_score <- predict(cox_model, type = "lp")
+final_geo_data <- final_geo_data %>%
+  mutate(risk_group = ntile(risk_score, 3))
+
+km_fit <- survfit(Surv(RFS, event) ~ risk_group, data = final_geo_data)
+
+
+ggsurvplot(km_fit, data = final_geo_data,
+           risk.table = TRUE,
+           pval = TRUE,
+           palette = c("#00BA38", "#619CFF", "#F8766D"),
+           legend.title = "Risk Group",
+           legend.labs = c("Low", "Medium", "High"),
+           font.main = c(16, "bold", "black"),
+           font.x = c(14, "bold", "black"),
+           font.y = c(14, "bold", "black"),
+           font.tickslab = c(12, "bold", "black"),
+           font.legend = c(12, "bold", "black"),
+           font.subtitle = c(14, "bold", "black"),
+           font.caption = c(12, "bold", "black"),
+           font.lab = c(14, "bold", "black"),
+           risk.table.fontsize = 5,
+           risk.table.fontface = "bold",
+           ggtheme = theme_minimal(base_size = 14))
+
+
+
+
+
+
+
+######################################################################################################################################################################################
+
+
+Code for Metastasis-free survival (MFS)-
+
+library(randomForestSRC)
+library(glmnet)
+library(survival)
+library(ggplot2)
+library(dplyr)
+library(survminer)
+library(naniar)
+
+file_path <- "C:/Users/DELL/OneDrive/Documents/MFS_data.csv"
+{
+  set.seed(123)
+  MFS_data <- read.csv(file_path, header = TRUE, stringsAsFactors = FALSE)
+  
+  remove_high_missing_cols <- function(df, threshold = 0.3) {
+    missing_prop <- colMeans(is.na(df))
+    df[, missing_prop <= threshold, drop = FALSE]
+  }
+  MFS_data_clean <- remove_high_missing_cols(MFS_data)
+  MFS_data_clean$MFS <- as.numeric(MFS_data_clean$MFS)
+  MFS_data_clean$event <- as.numeric(MFS_data_clean$event)
+  imputed_data <- impute.rfsrc(data = MFS_data_clean)
+  x <- as.matrix(imputed_data[, !(colnames(imputed_data) %in% c("Patient_ID", "MFS", "event"))])
+  y <- Surv(imputed_data$MFS, imputed_data$event)
+  lasso_fit <- cv.glmnet(x, y, family = "cox", alpha = 1)
+  best_lambda <- lasso_fit$lambda.min
+  lasso_model <- glmnet(x, y, family = "cox", alpha = 1, lambda = best_lambda)
+  coef_values <- coef(lasso_model)
+  selected_coefs <- coef_values[coef_values[, 1] != 0, , drop = FALSE]
+  selected_vars <- rownames(selected_coefs)
+  coef_table <- data.frame(Variable = selected_vars, Coefficient = as.vector(selected_coefs))
+  print(coef_table)
+}
+vars_to_extract <- c("AgRP", "CD27...TNFRSF7", "DR3...TNFRSF25", "Eotaxin...CCL11", "FGF.Basic",
+                     "FGF.18", "GCP.2...CXCL6", "GDF3", "GDNF", "Hepassocin", "I.309", "IL.23.R",
+                     "Lymphotactin...XCL1", "MIP.2", "PECAM.1..CD31", "PLUNC", "SDF.1...CXCL12",
+                     "sFRP.3", "Siglec.5.CD170", "TLR4", "TSG.6", "Ubiquitin.1",
+                     "diarrhea_grade", "ypn_stage", "ypt_stage")
+extracted_data <- MFS_data[, vars_to_extract]
+write.csv(extracted_data, "extracted_MFS_data.csv", row.names = FALSE)
+gg_miss_var(extracted_data, show_pct = TRUE) +
+  theme(
+    axis.text.x = element_text(face = "bold"),
+    axis.text.y = element_text(face = "bold"))
+
+final_data <- imputed_data[, c("Patient_ID","MFS", "event", selected_vars)]
+output_path <- "C:/Users/DELL/OneDrive/Documents/lasso_protein_data.csv"
+write.csv(final_data, output_path, row.names = FALSE)
+cat("Dataset saved at:", output_path, "\n")
+
+file_path <- "C:/Users/DELL/OneDrive/Documents/lasso_protein_data.csv"
+imputed_GEO_data <- read.csv(file_path, header = TRUE, stringsAsFactors = FALSE)
+
+imputed_GEO_data$MFS <- as.numeric(imputed_GEO_data$MFS)
+imputed_GEO_data$event <- as.numeric(imputed_GEO_data$event)
+
+GEO_data.obj <- rfsrc(Surv(MFS, event) ~ .,
+                      imputed_GEO_data, nodesize = 20, importance = TRUE)
+
+vs.GEO_data <- var.select(object = GEO_data.obj, conservativeness = "medium", refit = TRUE)
+max.subtree(GEO_data.obj)$topvars
+final_selected_vars <- vs.GEO_data$topvars
+
+
+# Create new dataset with Patient_ID, MFS, event, and final selected variables
+final_geo_data <- imputed_GEO_data[, c("Patient_ID", "MFS", "event", final_selected_vars)]
+
+# Save the final selected dataset to CSV
+final_output_path <- "C:/Users/DELL/OneDrive/Documents/rfsrc_selected_protein_data.csv"
+write.csv(final_geo_data, final_output_path, row.names = FALSE)
+cat("Final dataset saved at:", final_output_path, "\n")
+
+# Create the new data
+top_vars <- data.frame(
+  variable = c("ypn_stage", "ypt_stage", "Siglec.5.CD170", "Lymphotactin...XCL1",
+               "PLUNC", "GCP.2...CXCL6", "diarrhea_grade"),
+  depth = c(2.560, 3.932, 4.542, 5.010, 5.166, 5.320, 5.330),
+  vimp = c(0.316, 0.141, 0.086, 0.051, 0.049, 0.050, 0.052)
+)
+
+# Order variables by depth
+top_vars$variable <- factor(top_vars$variable, levels = top_vars$variable[order(top_vars$depth)])
+
+# Create the plot
+ggplot(top_vars, aes(x = variable, y = depth, fill = depth)) +
+  geom_bar(stat = "identity", width = 0.3) +  # Thinner bars
+  coord_flip() +
+  # Add both Depth and VIMP labels (bold)
+  geom_text(aes(label = paste0("Depth: ", round(depth, 2), "\nVIMP: ", round(vimp, 3))), 
+            hjust = -0.1, size = 4.2, fontface = "bold") +
+  scale_fill_gradient(low = "#FFFF00", high = "#00008B") +  # Heatmap-style gradient
+  labs(title = "Top Variables by Depth with VIMP",
+       x = NULL,
+       y = "Depth") +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "none",
+    axis.text.y = element_text(face = "bold", size = 12),
+    axis.title.x = element_text(size = 14),
+    plot.title = element_text(face = "bold", size = 16, hjust = 0.5)
+  ) +
+  expand_limits(y = max(top_vars$depth) + 0.7)  # Extra space for text
+
+setwd("C:/Users/DELL/OneDrive/Documents")
+
+# Save the dataset as a CSV file
+write.csv(final_geo_data, "final_geo_data.csv", row.names = FALSE)
+# Create a Surv object
+surv_obj <- Surv(time = final_geo_data$MFS, event = final_geo_data$event)
+
+# Initialize a results data frame
+unadjusted_results <- data.frame(
+  Variable = character(),
+  HR = numeric(),
+  lower_CI = numeric(),
+  upper_CI = numeric(),
+  p_value = numeric(),
+  stringsAsFactors = FALSE
+)
+
+# Loop through each selected variable to fit unadjusted Cox model
+for (var in final_selected_vars) {
+  formula <- as.formula(paste("surv_obj ~", var))
+  model <- coxph(formula, data = final_geo_data)
+  summary_model <- summary(model)
+  
+  hr <- summary_model$coef[1, "exp(coef)"]
+  lower_ci <- summary_model$conf.int[1, "lower .95"]
+  upper_ci <- summary_model$conf.int[1, "upper .95"]
+  p_val <- summary_model$coef[1, "Pr(>|z|)"]
+  
+  unadjusted_results <- rbind(unadjusted_results, data.frame(
+    Variable = var,
+    HR = hr,
+    lower_CI = lower_ci,
+    upper_CI = upper_ci,
+    p_value = p_val
+  ))
+}
+
+# Sort by p-value
+unadjusted_results <- unadjusted_results[order(unadjusted_results$p_value), ]
+write.csv(unadjusted_results, "C:/Users/DELL/OneDrive/Documents/unadjusted_cox_results.csv", row.names = FALSE)
+cat("Unadjusted Cox model results saved.\n")
+
+adjusted_formula <- as.formula(paste("Surv(MFS, event) ~", paste(final_selected_vars, collapse = " + ")))
+
+adjusted_model <- coxph(adjusted_formula, data = final_geo_data)
+adjusted_summary <- summary(adjusted_model)
+
+adjusted_results <- data.frame(
+  Variable = rownames(adjusted_summary$coef),
+  HR = adjusted_summary$coef[, "exp(coef)"],
+  lower_CI = adjusted_summary$conf.int[, "lower .95"],
+  upper_CI = adjusted_summary$conf.int[, "upper .95"],
+  p_value = adjusted_summary$coef[, "Pr(>|z|)"],
+  stringsAsFactors = FALSE
+)
+unadjusted_results$model <- "Unadjusted"
+adjusted_results$model <- "Adjusted"
+
+combined_results <- rbind(unadjusted_results, adjusted_results)
+combined_results$Variable <- factor(combined_results$Variable, levels = unique(unadjusted_results$Variable))
+write.csv(combined_results, "C:/Users/DELL/OneDrive/Documents/coxph_combined_results.csv", row.names = FALSE)
+cox_results <- read.csv("coxph_combined_results.csv")  # or use the data frame directly
+cox_results$Variable <- factor(cox_results$Variable, levels = rev(unique(cox_results$Variable)))
+
+ggplot(cox_results, aes(x = HR, y = Variable, color = model)) +
+  geom_point(position = position_dodge(width = 0.5), size = 4) +
+  geom_errorbarh(aes(xmin = lower_CI, xmax = upper_CI), height = 0.2, position = position_dodge(width = 0.5)) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  scale_x_log10() +
+  labs(
+    x = "Hazard Ratio (log scale)",
+    y = "Variables"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    axis.text.y = element_text(face = "bold", size = 14),
+    axis.text.x = element_text(face = "bold", size = 14),
+    axis.line = element_line(color = "black", size = 1.2),  # Highlight axis lines
+    panel.grid = element_blank()  # Optional: removes background grid for clarity
+  )
+
+cox_model <- coxph(Surv(MFS, event) ~ ypn_stage + ypt_stage + Siglec.5.CD170 +
+                     Lymphotactin...XCL1 + PLUNC + GCP.2...CXCL6 +
+                     diarrhea_grade,
+                   data = final_geo_data)
+
+summary(cox_model)
+final_geo_data$risk_score <- predict(cox_model, type = "lp")
+final_geo_data <- final_geo_data %>%
+mutate(risk_group = ntile(risk_score, 3))  
+km_fit <- survfit(Surv(MFS, event) ~ risk_group, data = final_geo_data)
+
+ggsurvplot(km_fit, data = final_geo_data,
+           risk.table = TRUE,
+           pval = TRUE,
+           palette = c("#00BA38", "#619CFF", "#F8766D"),
+           legend.title = "Risk Group",
+           legend.labs = c("Low", "Medium", "High"),
+           font.main = c(16, "bold", "black"),
+           font.x = c(14, "bold", "black"),
+           font.y = c(14, "bold", "black"),
+           font.tickslab = c(12, "bold", "black"),
+           font.legend = c(12, "bold", "black"),
+           font.subtitle = c(14, "bold", "black"),
+           font.caption = c(12, "bold", "black"),
+           font.lab = c(14, "bold", "black"),
+           risk.table.fontsize = 5,
+           risk.table.fontface = "bold",
+           ggtheme = theme_minimal(base_size = 14))
